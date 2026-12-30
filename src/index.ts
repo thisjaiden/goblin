@@ -6,6 +6,7 @@ require('dotenv').config();
 
 import { Client } from 'discord.js';
 import { Bot } from './bot';
+import { reportError } from './errors';
 
 // Create a new `Bot` instance
 let bot = new Bot(
@@ -24,5 +25,5 @@ let bot = new Bot(
 
 // Start up the Discord bot.
 bot.listen().catch((err) => {
-    console.log(`Error creating a Bot instance: ${err}`);
+    reportError('Bot.listen', err);
 });

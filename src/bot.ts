@@ -10,7 +10,8 @@ import {
 } from 'discord.js';
 
 import { translate_string } from "./lang";
-import { commands } from "./commands"
+import { commands } from "./commands";
+import { handlePromise, reportError, safeListener } from "./errors";
 
 export class Bot {
     // discord.js Client object used for interfacing with Discord
@@ -62,12 +63,12 @@ export class Bot {
      */
     private startTasks() {
         // Set the status of the bot to update every 2 mins with the amount of servers Goblin is in.
-        setInterval(() => {
+        setInterval(safeListener("interval:activity", () => {
             this.client.user.setActivity(`${this.client.guilds.cache.size} servers | /help`, {type: ActivityType.Watching});
-        }, 120_000);
+        }), 120_000);
 
         // Autosave data that might be needed between restarts every 5 mins.
-        setInterval(() => {
+        setInterval(safeListener("interval:autosave", () => {
             fs.writeFileSync(
                 `data/reminders.json`,
                 JSON.stringify(this.reminders)
@@ -92,25 +93,33 @@ export class Bot {
                 `data/rps.json`,
                 JSON.stringify(this.rps_data)
             );
-        }, 300_000);
+        }), 300_000);
         
         // Check reminders every min, and remind users if appropriate
-        setInterval(() => {
+        setInterval(safeListener("interval:reminders", () => {
             let current_time = new Date().getTime();
             let new_reminders = [];
             for (let i = 0; i < this.reminders.length; i++) {
                 let this_reminder = this.reminders[i];
                 if (this_reminder["when"] <= current_time) {
-                    let chan = this.client.channels.resolve(this_reminder["channel_id"]) as TextChannel;
-                    chan.send(`Hello ${this_reminder["user_atable"]}! This is your reminder! (${this_reminder["reminder"]})`);
-                    console.log(`A reminder has been sent and removed from the list!`);
+                    let chan = this.client.channels.resolve(this_reminder["channel_id"]) as TextChannel | null;
+                    if (chan) {
+                        handlePromise(
+                            chan.send(`Hello ${this_reminder["user_atable"]}! This is your reminder! (${this_reminder["reminder"]})`),
+                            "interval:reminders:send"
+                        );
+                        console.log(`A reminder has been sent and removed from the list!`);
+                    }
+                    else {
+                        reportError("interval:reminders:resolve", new Error(`Could not resolve channel ${this_reminder["channel_id"]}`));
+                    }
                 }
                 else {
                     new_reminders.push(this_reminder);
                 }
             }
             this.reminders = new_reminders;
-        }, 60_000);
+        }), 60_000);
 
         // Make sure slash commands are up to date
         this.slashCommands();
@@ -123,26 +132,27 @@ export class Bot {
      * preventing long startup times while making sure everything is registered.
      */
     private slashCommands() {
-        this.client.application.commands.set(commands());
+        handlePromise(this.client.application.commands.set(commands()), "slashCommands:set");
     }
 
     /**
      * Starts up the bot, logging in and initalizing all functions.
      */
     public listen(): Promise<string> {
-        this.client.on('ready', () => {
+        this.client.on('ready', safeListener("client:ready", () => {
             this.startTasks();
-        });
-        this.client.on('interactionCreate', async (interaction) => {
+        }));
+        this.client.on('interactionCreate', safeListener("client:interactionCreate", async (interaction) => {
             if (interaction.isCommand()) {
                 console.log(`Interaction begin: /${interaction.commandName}`);
+                try {
                 switch (interaction.commandName) {
                     case "hj":
-                        interaction.reply("https://www.youtube.com/watch?v=3bYXy1jT3m8");
+                        await interaction.reply("https://www.youtube.com/watch?v=3bYXy1jT3m8");
                         break;
                     case "admin":
                         if (interaction.inGuild() == false) {
-                            interaction.reply(translate_string("admin.dm"));
+                            await interaction.reply(translate_string("admin.dm"));
                             return;
                         }
                         if (interaction.guild.members.resolve(interaction.user).roles.highest.permissions.has(PermissionFlagsBits.Administrator) || interaction.guild.ownerId == interaction.user.id) {
@@ -156,17 +166,17 @@ export class Bot {
                                 }
                                 if (already_disabled == false) {
                                     this.disabled_anon.push(interaction.guildId);
-                                    interaction.reply({content: translate_string("admin.anon.disable"), ephemeral: true});
+                                    await interaction.reply({content: translate_string("admin.anon.disable"), ephemeral: true});
                                 }
                                 else {
-                                    interaction.reply({content: translate_string("admin.anon.disabled"), ephemeral: true});
+                                    await interaction.reply({content: translate_string("admin.anon.disabled"), ephemeral: true});
                                 }
                             }
                             else if (section_response == "enableAnon") {
                                 let new_state = [];
                                 for (let i = 0; i < this.disabled_anon.length; i++) {
                                     if (this.disabled_anon[i] == interaction.guildId) {
-                                        interaction.reply({content: translate_string("admin.anon.enable"), ephemeral: true});
+                                        await interaction.reply({content: translate_string("admin.anon.enable"), ephemeral: true});
                                     }
                                     else {
                                         new_state.push(this.disabled_anon[i]);
@@ -183,17 +193,17 @@ export class Bot {
                                 }
                                 if (already_enabled == false) {
                                     this.report_anon.push(interaction.guildId);
-                                    interaction.reply({content: translate_string("admin.snitching.enable")});
+                                    await interaction.reply({content: translate_string("admin.snitching.enable")});
                                 }
                                 else {
-                                    interaction.reply({content: translate_string("admin.snitching.enabled"), ephemeral: true});
+                                    await interaction.reply({content: translate_string("admin.snitching.enabled"), ephemeral: true});
                                 }
                             }
                             else if (section_response == "disableSnitching") {
                                 let new_state = [];
                                 for (let i = 0; i < this.report_anon.length; i++) {
                                     if (this.report_anon[i] == interaction.guildId) {
-                                        interaction.reply({content: translate_string("admin.snitching.disable")});
+                                        await interaction.reply({content: translate_string("admin.snitching.disable")});
                                     }
                                     else {
                                         new_state.push(this.report_anon[i]);
@@ -202,20 +212,20 @@ export class Bot {
                                 this.report_anon = new_state;
                             }
                             else if (section_response == "help") {
-                                interaction.reply({content: translate_string("admin.help.text"), ephemeral: true})
+                                await interaction.reply({content: translate_string("admin.help.text"), ephemeral: true});
                             }
                             else {
                                 if (section_response.split(" ")[0] == "removeMessages") {
                                     let messages = (await interaction.channel.messages.fetch({"limit": parseInt(section_response.split(" ")[1])}));
                                     messages.forEach((message) => {
-                                        interaction.channel.messages.delete(message);
+                                        handlePromise(interaction.channel.messages.delete(message), "command:admin:removeMessages:delete");
                                     });
-                                    interaction.reply({content: "Deleted.", ephemeral: true});
+                                    await interaction.reply({content: "Deleted.", ephemeral: true});
                                 }
                                 else if (section_response.split(" ")[0] == "reactionRoles") {
                                     let buttons = [];
                                     if (section_response.split(" ").length < 2) {
-                                        interaction.reply(translate_string("admin.roles.arguments"));
+                                        await interaction.reply(translate_string("admin.roles.arguments"));
                                         return;
                                     }
                                     let content = section_response.split(" ")[1];
@@ -242,30 +252,30 @@ export class Bot {
                                     for (let i = 0; i < buttons.length; i++) {
                                         rows[Math.floor(i/5)].addComponents(buttons[i]);
                                     }
-                                    interaction.reply({content: translate_string("admin.roles.text"), components: rows});
+                                    await interaction.reply({content: translate_string("admin.roles.text"), components: rows});
                                 }
                                 else {
-                                    interaction.reply({content: translate_string("admin.unknown"), ephemeral: true});
+                                    await interaction.reply({content: translate_string("admin.unknown"), ephemeral: true});
                                 }
                             }
                         }
                         else {
-                            interaction.reply({content: translate_string("admin.permission"), ephemeral: true});
+                            await interaction.reply({content: translate_string("admin.permission"), ephemeral: true});
                             return;
                         }
                         break;
                     case "anon":
                         if (interaction.inGuild() == false) {
-                            interaction.reply("You can't anon post in DMs.");
+                            await interaction.reply("You can't anon post in DMs.");
                             return;
                         }
                         for (let i = 0; i < this.disabled_anon.length; i++) {
                             if (this.disabled_anon[i] == interaction.guildId) {
-                                interaction.reply({"content": translate_string("anon.disabled"), "ephemeral": true});
+                                await interaction.reply({"content": translate_string("anon.disabled"), "ephemeral": true});
                                 return;
                             }
                         }
-                        interaction.reply({"content": translate_string("anon.sent"), "ephemeral": true});
+                        await handlePromise(interaction.reply({"content": translate_string("anon.sent"), "ephemeral": true}), "command:anon:reply");
                         
                         let post_options = interaction.options;
 
@@ -283,8 +293,11 @@ export class Bot {
                                     if (server_reports) {
                                         console.log("The server with this message reported it to the server owner.");
                                         console.log(`${interaction.user.toString()}|${interaction.user.id}: (${post_options.data[0].value})`);
-                                        (await interaction.guild.fetchOwner()).send(translate_string("snitch.text"));
-                                        (await interaction.guild.fetchOwner()).send(`${interaction.user.toString()}|${interaction.user.id}: (${post_options.data[0].value})`);
+                                        const owner = await handlePromise(interaction.guild.fetchOwner(), "command:anon:snitch:fetchOwner");
+                                        if (owner) {
+                                            await handlePromise(owner.send(translate_string("snitch.text")), "command:anon:snitch:send");
+                                            await handlePromise(owner.send(`${interaction.user.toString()}|${interaction.user.id}: (${post_options.data[0].value})`), "command:anon:snitch:send");
+                                        }
                                     }
                                     else {
                                         console.log("The server with this message has snitching disabled.");
@@ -303,33 +316,32 @@ export class Bot {
                         if (has_name) {
                             anon_name = interaction.options.data[1].value as string;
                         }
-                        webhooks.forEach(async (hook) => {
-                            if (hook.owner.id == this.client.user.id) {
+                        for (const hook of webhooks.values()) {
+                            if (hook.owner?.id == this.client.user.id) {
                                 contains_goblin_hook = true;
-                                (await hook.edit({channel: interaction.channelId}));
-                                (await hook.edit({name: anon_name}));
+                                await hook.edit({channel: interaction.channelId});
+                                await hook.edit({name: anon_name});
                                 let cleaned_output = post_options.data[0].value.toString();
                                 // prevent mentions
                                 console.log(cleaned_output);
                                 cleaned_output = cleaned_output.replace("<@", "<");
 
-                                hook.send(`${cleaned_output}`);
-                                return;
+                                await hook.send(`${cleaned_output}`);
                             }
-                        });
+                        }
                         let chan = interaction.channel as TextChannel | NewsChannel;
                         if (!contains_goblin_hook) {
-                            let new_webhook = chan.createWebhook({
+                            let new_webhook = await chan.createWebhook({
                                 name: anon_name,
                                 avatar: "https://cdn.discordapp.com/attachments/882260949006966826/891006265923354634/image0.gif"
                             });
-                            (await new_webhook).send(`${post_options.data[0].value}`);
+                            await new_webhook.send(`${post_options.data[0].value}`);
                         }
                         break;
                     case "poll":
                         // Prevents polls in DMs with Goblin Child
                         if (interaction.inGuild() == false) {
-                            interaction.reply(translate_string("poll.dms"));
+                            await interaction.reply(translate_string("poll.dms"));
                             return;
                         }
 
@@ -370,7 +382,7 @@ export class Bot {
                         visuals.setTitle(poll_question);
                         visuals.setDescription(tmp_text);
                         visuals.setFooter({text: "make your own with /poll!"});
-                        interaction.reply({embeds: [visuals], components: [buttons]});
+                        await interaction.reply({embeds: [visuals], components: [buttons]});
                         let msg = await interaction.fetchReply();
                         this.poll_data.push({
                             buttons: out_btns,
@@ -386,7 +398,7 @@ export class Bot {
                         message.setFooter({text: "balls"});
                         message.setImage(translate_string("balls.url"));
                         message.setThumbnail(translate_string("balls.url"));
-                        interaction.reply({embeds: [message]});
+                        await interaction.reply({embeds: [message]});
                         break;
                     case "roll":
                         let num_sides: number;
@@ -421,7 +433,7 @@ export class Bot {
                             roll_message.setTitle("Your Dice Roll");
                             roll_message.setDescription(`1d${num_sides}: ${rolls[0]}`);
                         }
-                        interaction.reply({embeds: [roll_message]});
+                        await interaction.reply({embeds: [roll_message]});
                         break;
                     case "remindme":
                         let reminder = {};
@@ -452,12 +464,12 @@ export class Bot {
                         reminder["user_atable"] = interaction.user.toString();
                         reminder["channel_id"] = interaction.channelId;
                         reminder["reminder"] = text;
-                        interaction.reply({content: `Reminder set! \nYou will be reminded in ${time_amount} ${time_unit}.`});
+                        await interaction.reply({content: `Reminder set! \nYou will be reminded in ${time_amount} ${time_unit}.`});
                         this.reminders.push(reminder);
                         console.log(`Reminder added. Current count: ${this.reminders.length}`);
                         break;
                     case "invite":
-                        interaction.reply(
+                        await interaction.reply(
                             {
                                 embeds: [
                                     new EmbedBuilder()
@@ -501,7 +513,7 @@ export class Bot {
                             repo = translate_string("flavor.atomic");
                             break;
                         }
-                        interaction.reply({embeds: [
+                        await interaction.reply({embeds: [
                             new EmbedBuilder()
                                 .setTitle(translate_string("flavor.title"))
                                 .setDescription(`"${interaction.user}${translate_string("flavor.text")}${attribute}__${repo[0]}__"`)
@@ -511,11 +523,11 @@ export class Bot {
                         break;
                     case "rps":
                         if (interaction.options.data[0].user.bot) {
-                            interaction.reply("You can't challenge a bot to RPS! (weirdo...)");
+                            await interaction.reply("You can't challenge a bot to RPS! (weirdo...)");
                             return;
                         }
                         if (interaction.options.data[0].user.id == interaction.user.id) {
-                            interaction.reply("You can't challenge yourself to RPS, idiot.");
+                            await interaction.reply("You can't challenge yourself to RPS, idiot.");
                             return;
                         }
                         let rps_instance = {};
@@ -526,7 +538,7 @@ export class Bot {
                         rps_instance["challenged"] = interaction.options.data[0].user.id;
                         rps_instance["result_challenger"] = 0;
                         rps_instance["result_challenged"] = 0;
-                        interaction.reply({
+                        await interaction.reply({
                             embeds: [
                                 new EmbedBuilder()
                                     .setTitle("Rock, Paper, Scissors, Shoot!")
@@ -563,7 +575,7 @@ export class Bot {
                             `data/feedback.json`,
                             JSON.stringify(fbtm)
                         );
-                        interaction.reply({content: translate_string("feedback.text")});
+                        await interaction.reply({content: translate_string("feedback.text")});
                         break;
                     case "help":
                         let snitch_status = translate_string("help.snitch.disabled");   
@@ -572,7 +584,7 @@ export class Bot {
                                 snitch_status = translate_string("help.snitch.enabled");
                             }
                         }
-                        interaction.reply(
+                        await interaction.reply(
                             {
                                 embeds: [
                                     new EmbedBuilder()
@@ -585,7 +597,7 @@ export class Bot {
                         break;
                     case "eightball":
                         let response = translate_string("eightball.response");
-                        interaction.reply(
+                        await interaction.reply(
                             {
                                 embeds: [
                                     new EmbedBuilder()
@@ -597,7 +609,7 @@ export class Bot {
                         );
                         break;
                     case "game":
-                        interaction.reply(
+                        await interaction.reply(
                             {
                                 embeds: [
                                     new EmbedBuilder()
@@ -662,45 +674,54 @@ export class Bot {
                             }
                         }
                         if (user_rating == -1) {
-                            interaction.reply({content: "You have not been rated yet. Play rock paper siscors against other people to get a rating!"});
+                            await interaction.reply({content: "You have not been rated yet. Play rock paper siscors against other people to get a rating!"});
                         }
                         else {
-                            interaction.reply({embeds: [
+                            await interaction.reply({embeds: [
                                 new EmbedBuilder()
                                     .setTitle(interaction.user.username + "'s RPS Elo")
                                     .setDescription("Your rating is " + user_rating + "! The highest current rating of anyone is " + highest_rating + " and the lowest is " + lowest_rating + ".")
                                     .setFooter({text:"Base ELO is 400. Gain ELO by playing against other players and winning!"})
-                            ]})
+                            ]});
                         }
                         break;
                     default:
                         console.error("Encountered an interaction for a command that wasn't avalable!");
                         break;
                 }
+                }
+                catch (error) {
+                    reportError(`command:${interaction.commandName}`, error);
+                }
                 console.log(`Interaction end: /${interaction.commandName}`);
             }
             if (interaction.isButton()) {
                 console.log(`Button interaction (customId: ${interaction.customId})`);
-                switch (interaction.customId.split("|")[0]) {
+                const buttonAction = interaction.customId.split("|")[0];
+                try {
+                switch (buttonAction) {
                     case "role":
-                        this.reaction_roles.forEach((rrole) => {
+                        for (const rrole of this.reaction_roles) {
                             if (rrole["button_id"] == interaction.customId) {
-                                if (this.client.guilds.resolve(rrole["guild_id"]).members.resolve(interaction.user).roles.cache.has(rrole["role_id"])) {
-                                    this.client.guilds.resolve(rrole["guild_id"]).members.resolve(interaction.user).roles.remove(interaction.guild.roles.resolve(rrole["role_id"]));
+                                const member = this.client.guilds.resolve(rrole["guild_id"]).members.resolve(interaction.user);
+                                const role = interaction.guild.roles.resolve(rrole["role_id"]);
+                                if (member.roles.cache.has(rrole["role_id"])) {
+                                    await member.roles.remove(role);
                                     console.log("Role removed via reaction roles.");
-                                    interaction.reply({ephemeral: true, content: translate_string("role.remove")});
+                                    await interaction.reply({ephemeral: true, content: translate_string("role.remove")});
                                 }
                                 else {
-                                    this.client.guilds.resolve(rrole["guild_id"]).members.resolve(interaction.user).roles.add(interaction.guild.roles.resolve(rrole["role_id"]));
+                                    await member.roles.add(role);
                                     console.log("Role given via reaction roles.");
-                                    interaction.reply({ephemeral: true, content: translate_string("role.grant")});
+                                    await interaction.reply({ephemeral: true, content: translate_string("role.grant")});
                                 }
                             }
-                        });
+                        }
                         break;
                     case "rps":
                         let new_games_list = [];
-                        this.rps_games.forEach(game => {
+                        try {
+                        for (const game of this.rps_games) {
                             new_games_list.push(game);
                             if (interaction.message.id == game["message_id"]) {
                                 let interaction_user = "none";
@@ -711,13 +732,19 @@ export class Bot {
                                     interaction_user = "result_challenged";
                                 }
                                 if (interaction_user == "none") {
-                                    interaction.reply({ephemeral: true, content: "This game doesn't involve *you*. >:("});
-                                    return;
+                                    await handlePromise(
+                                        interaction.reply({ephemeral: true, content: "This game doesn't involve *you*. >:("}),
+                                        "button:rps:reply"
+                                    );
+                                    continue;
                                 }
                                 else {
                                     if (game[interaction_user] != 0) {
-                                        interaction.reply({ephemeral: true, content: "You've already made your choice idiot :P"});
-                                        return;
+                                        await handlePromise(
+                                            interaction.reply({ephemeral: true, content: "You've already made your choice idiot :P"}),
+                                            "button:rps:reply"
+                                        );
+                                        continue;
                                     }
                                     switch (interaction.customId) {
                                         case game["rock"]:
@@ -737,41 +764,62 @@ export class Bot {
                                         let convert_b = num_to_word_rps(game["result_challenged"]);
                                         let winner = "challenger";
                                         if (game["result_challenger"] == game["result_challenged"]) {
-                                            interaction.reply(`Both <@${game["challenger"]}> and <@${game["challenged"]}> chose ${convert_a}. TIED!`);
+                                            await handlePromise(
+                                                interaction.reply(`Both <@${game["challenger"]}> and <@${game["challenged"]}> chose ${convert_a}. TIED!`),
+                                                "button:rps:reply"
+                                            );
                                             this.rps_data.push({
                                                 challenger: game["challenger"],
                                                 challenged: game["challenged"],
                                                 winner: "tied",
                                                 timestamp: new Date().getTime()
                                             });
-                                            return;
+                                            continue;
                                         }
                                         else if (game["result_challenger"] == 1 && game["result_challenged"] == 2) {
                                             // r v p
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                             winner = "challenged";
                                         }
                                         else if (game["result_challenger"] == 1 && game["result_challenged"] == 3) {
                                             // r v s
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                         }
                                         else if (game["result_challenger"] == 2 && game["result_challenged"] == 1) {
                                             // p v r
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                         }
                                         else if (game["result_challenger"] == 2 && game["result_challenged"] == 3) {
                                             // p v s
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                             winner = "challenged";
                                         }
                                         else if (game["result_challenger"] == 3 && game["result_challenged"] == 1) {
                                             // s v r
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, but <@${game["challenged"]}> chose ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                             winner = "challenged";
                                         }
                                         else if (game["result_challenger"] == 3 && game["result_challenged"] == 2) {
                                             // s v p
-                                            interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`);
+                                            await handlePromise(
+                                                interaction.reply(`<@${game["challenger"]}> chose ${convert_a}, beating <@${game["challenged"]}>'s ${convert_b}.`),
+                                                "button:rps:reply"
+                                            );
                                         }
                                         this.rps_data.push({
                                             challenger: game["challenger"],
@@ -779,29 +827,39 @@ export class Bot {
                                             winner: winner,
                                             timestamp: new Date().getTime()
                                         });
-                                        return;
+                                        continue;
                                     }
                                     else {
-                                        interaction.reply({ephemeral: true, content: "Final decision submitted."});
-                                        return;
+                                        await handlePromise(
+                                            interaction.reply({ephemeral: true, content: "Final decision submitted."}),
+                                            "button:rps:reply"
+                                        );
+                                        continue;
                                     }
                                 }
                             }
-                        });
-                        this.rps_games = new_games_list;
+                        }
+                        }
+                        finally {
+                            this.rps_games = new_games_list;
+                        }
                         break;
                     default:
                         console.error("Encountered a button interaction for a command that wasn't avalable!");
                         break;
                 }
+                }
+                catch (error) {
+                    reportError(`button:${buttonAction}`, error);
+                }
             }
-        });
-        this.client.on('guildCreate', (guild: Guild) => {
+        }));
+        this.client.on('guildCreate', safeListener("client:guildCreate", (guild: Guild) => {
             console.log(`Goblin was invited to a new guild! (${guild.name} with ${guild.memberCount} members)`);
-        });
-        this.client.on('guildDelete', (guild: Guild) => {
+        }));
+        this.client.on('guildDelete', safeListener("client:guildDelete", (guild: Guild) => {
             console.log(`Goblin was removed from a guild... (${guild.name})`)
-        });
+        }));
         return this.client.login(this.token);
     }
 }
